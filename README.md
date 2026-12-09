@@ -227,6 +227,41 @@ sessions.jsonl          会话台账
 
 ---
 
+## 十二、Gemini 新 UI（2026-12-09 起）
+
+作者开了 Google One 之后，Gemini 推了新版界面，**旧的 `.ql-editor` 全部消失**。这一版针对它做了适配。
+
+### 新旧结构对照
+
+| 东西 | 旧 UI | 新 UI（订阅版） |
+|---|---|---|
+| 输入框 | `rich-textarea .ql-editor`（Quill） | Lexical：`data-lexical-editor="true"` + `role="textbox"` |
+| 回复容器 | `message-content` | 没有；退到「最后一个有正文的 `<section>`」 |
+| 回复里的杂质 | 干净 | 会掺 `代码段` / `arrow_circle_down` / `content_copy` 等图标文字 |
+| 换行 | 粘贴即可 | `Input.insertText` + **Shift+Enter**（Enter 会直接发送） |
+
+### 插件的兜底
+
+1. **编辑器选择器三档**：Lexical → 旧 Quill → 裸 `contenteditable`（`GEMINI_EDITOR_JSON` 常量，7 处共用）
+2. **回复兜底**：`message-content` 为空时取最后一个有正文的 section，再逐行滤掉图标词
+3. **填字兜底**：剪贴板粘贴没填好 → 清空后改「逐段 insertText + Shift+Enter」，不碰剪贴板，不会叠两遍
+4. **完成判定**：新 UI 的 section 数会随渲染增减（实测发前 2、发后 5 却全是旧内容），
+   所以 Gemini 只认「末尾正文确实变了、而且比发送前长」，不再单看条数
+
+### 两个坑（都踩过）
+
+- **模板字符串里不能写换行转义**：写 `\n` 会变成真换行，页面侧直接 `SyntaxError`，
+  日志只显示「读页面失败」，很难查
+- **section 计数不可靠**：不能拿它当「新消息」的判据，否则会把旧回复当成本次结果收下
+
+### 会话地址
+
+`geminiUrl` 默认指向作者自己的会话。旧的 `da4ff4deb1a45c7e` 已失效，打开会被重定向到新会话。
+**注意**：同一个 Chrome 调试 profile 里可能同时开着别的书（如 HP 同人）的会话，
+导航前先确认当前标签属于谁，别把测试发进别人的书。
+
+---
+
 ## 十一、许可
 
 MIT，见 [LICENSE](LICENSE)。

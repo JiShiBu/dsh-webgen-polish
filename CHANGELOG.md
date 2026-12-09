@@ -4,6 +4,29 @@
 
 ---
 
+## v4.3.26（2026-12-09）
+
+**修复：Gemini 网页改版（Google One 订阅版 UI）后全链断掉**
+
+作者 2026-12-09 开了 Google One，Gemini 推新 UI：`.ql-editor` 没了，编辑器换成 Lexical
+（`data-lexical-editor="true"` + `role="textbox"`），回复容器 `message-content` / `model-response`
+也都没了。旧选择器 7 处全落空 → 填字、发消息、收稿整条链断，而且 `/health` 仍报「有输入框」。
+
+- 编辑器选择器三档兜底：Lexical → 旧 Quill → 裸 `contenteditable`（`GEMINI_EDITOR_JSON`）
+- 回复兜底：`message-content` 为空时取「最后一个有正文的 section」
+- 图标清洗：新 UI 的 innerText 会掺 `代码段` / `arrow_circle_down` / `content_copy` 等，逐行滤掉
+- 填字兜底：剪贴板没填好时改「清空 + 逐段 insertText + Shift+Enter」（不碰剪贴板，不会叠两遍）
+- 完成判定：新 UI 的 section 数会随渲染增减（实测发前 2、发后 5，全是旧内容），Gemini 改为只认
+  「末尾正文确实变了且比发送前长」，不再单看条数
+- geminiUrl 改为作者专用会话（旧的 da4ff4deb1a45c7e 已失效，打开会被重定向到新会话）
+
+顺带收进 4.3.12–4.3.25 的四处：DS 校验选择器按站点分支、DS 完成判定放宽（虚拟滚动不增节点）、
+流式未结束不判完成、页面在后台先提前台（Win32）再收稿。
+
+实测：DeepSeek 30 秒出 209 字 8 段；Gemini 133 秒出 366 字 8 段，均无重复发送。
+
+---
+
 ## v4.3.11（2026-11-25）
 
 **修复：提示词被整份发两遍**

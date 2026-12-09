@@ -62,22 +62,39 @@ const DEFAULT_GEMINI = 'https://gemini.google.com/app'
  * 输入框是 Quill 的 contenteditable，流式生成时会出现「停止」按钮。
  * signedOut 单独判：未登录时页面只有登录入口，没有输入框。
  */
+/** Gemini 输入框选择器（页面侧字符串，插值进模板）。
+ *  2026-12-09 作者开了 Google One 后 Gemini 推新 UI：Quill 的 .ql-editor 没了，
+ *  换成 Lexical 编辑器（data-lexical-editor="true" + role="textbox"）。
+ *  三档兜底：Lexical → 旧 Quill → 裸 contenteditable。 */
+const GEMINI_EDITOR_JSON = '[data-lexical-editor="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], [contenteditable="true"][role="textbox"], [contenteditable="true"]'
+
 const PROBE_GEMINI = `(() => {
   const models = [...document.querySelectorAll('message-content')];
-  /* 不要在这里写 \n —— 模板字符串会把它变成真换行，页面拿到的是语法错误 */
+  /* 模板字符串里不能写换行转义：它会变成真换行，页面侧直接语法错误（2026-12-09 修） */
   /* 认 innerText，不认 textContent：Gemini 的回复是 <p> 段落渲染的，
      textContent 只拼文字节点、一个换行都不补，落盘就变成一整行（2026-11-25 墨卿用 016 有 40 个换行、017-020 为 0 的数据定位到）。
-     innerText 会按渲染结果补 \n；取不到时再退回 textContent。 */
+     innerText 会按渲染结果补换行；取不到时再退回 textContent。 */
   const lastNode = models.length ? models[models.length - 1] : null
-  const last = lastNode ? String(lastNode.innerText || lastNode.textContent || '').trim() : '';
-  const ed = document.querySelector('.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], [contenteditable="true"][role="textbox"], textarea');
+  let rawLast = lastNode ? String(lastNode.innerText || lastNode.textContent || '').trim() : '';
+  /* 新 UI（2026-12-09 订阅版）没有 message-content：回复落在最后一个有正文的 <section> 里 */
+  const textSections = [...document.querySelectorAll('section')].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 200 && String(el.innerText || '').trim().length > 20;
+  });
+  if (!rawLast && textSections.length) {
+    rawLast = String(textSections[textSections.length - 1].innerText || '').trim();
+  }
+  /* innerText 会把界面图标文字一并带出（代码段 / arrow_circle_down / content_copy …），逐行滤掉 */
+  const ICON_LINES = new Set(['代码段', 'arrow_circle_down', 'arrow_upward', 'content_copy', 'more_horiz', 'more_vert', 'thumb_up', 'thumb_down', 'edit', 'share', 'volume_up', 'refresh']);
+  const last = rawLast.split('\\n').map((line) => line.trim()).filter((line) => line !== '' && !ICON_LINES.has(line)).join('\\n').trim();
+  const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `' + ", textarea");
   const stop = document.querySelector('button[aria-label*="停止"], button[aria-label*="Stop"]');
   const signedOut = /accounts\\.google\\.com/.test(location.href) || (!!document.querySelector('a[href*="accounts.google.com"]') && !ed);
   return {
     href: location.href,
-    mains: models.length,
-    nodes: models.length,
-    count: models.length,
+    mains: models.length || textSections.length,
+    nodes: models.length || textSections.length,
+    count: models.length || textSections.length,
     text: last,
     hasEditable: !!ed,
     streaming: !!stop,
@@ -85,6 +102,7 @@ const PROBE_GEMINI = `(() => {
     signedOut,
   };
 })()`
+
 
 /** 每个站一支探针；job.options.backend 决定用哪支。 */
 const PROBES = { deepseek: PROBE, gemini: PROBE_GEMINI }
@@ -100,7 +118,7 @@ const EDITOR_LENGTH = `(() => {
 
 /** Gemini 的输入框长度（Quill 的 .ql-editor，不能拿别的 contenteditable 凑） */
 const EDITOR_LENGTH_GEMINI = `(() => {
-  const ed = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"]');
+  const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
   if (!ed) return -1;
   /* textContent：后台窗口里 innerText 取不到字，会把「已填好」误判成空 */
   return (ed.textContent || '').length;
@@ -140,6 +158,8 @@ const SITES = {
     editorLength: EDITOR_LENGTH_GEMINI,
     fill: 'paste',
     send: 'enter',
+    /* 新 UI 的 innerText 会掺进界面图标文字，落盘前再滤一道 */
+    stripPatterns: ['(^|\\n)\\s*代码段\\s*(?=\\n|$)', '(^|\\n)\\s*arrow_circle_down\\s*(?=\\n|$)', '(^|\\n)\\s*content_copy\\s*(?=\\n|$)'],
     /* /app 是 Gemini 的新会话入口，导航过去＝每次开新会话 */
     newChatPaths: ['/', '/app'],
   },
@@ -402,7 +422,7 @@ async function fillGemini(cdp, text) {
   const focus = async () => {
     const box = await cdp
       .evaluate(`(() => {
-        const ed = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"]');
+        const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
         if (!ed) return null;
         ed.focus();
         const r = ed.getBoundingClientRect();
@@ -435,7 +455,7 @@ async function fillGemini(cdp, text) {
     if (left > 5) {
       await cdp
         .evaluate(`(() => {
-          const ed = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"]');
+          const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
           if (!ed) return false;
           ed.focus();
           document.execCommand('selectAll');
@@ -512,7 +532,7 @@ async function fillGemini(cdp, text) {
   const readEditor = async () =>
     cdp
       .evaluate(`(() => {
-        const ed = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"]');
+        const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
         return ed ? (ed.innerText || ed.textContent || '') : '';
       })()`)
       .catch(() => '')
@@ -529,8 +549,21 @@ async function fillGemini(cdp, text) {
      宁可让这一条失败（日志写明长度），也绝不发出去两遍。 */
   const expected = String(text).length
   if (length < expected * 0.9 || length > expected * 1.2) {
-    fillDebug += ' → 长度异常（' + length + '/' + expected + '），不重填，本条中止'
-    return -1
+    /* 新 UI 是 Lexical 编辑器，剪贴板粘贴不一定吃得下。改成「清空 + 逐段 Input.insertText + Shift+Enter」，
+       这条路不碰系统剪贴板，且清空已校验过，不会叠成两遍（2026-12-09 墨卿 #48 的思路）。 */
+    fillDebug += ' → 剪贴板没填好（' + length + '/' + expected + '），改逐段插入'
+    const leftAgain = await clear()
+    if (leftAgain <= 5) {
+      await typeByParagraph()
+      length = await cdp.evaluate(EDITOR_LENGTH_GEMINI).catch(() => -1)
+      fillDebug += '；逐段后 ' + length + '/' + expected
+    } else {
+      fillDebug += '；重清空失败（剩 ' + leftAgain + ' 字）'
+    }
+    if (length < expected * 0.9 || length > expected * 1.15) {
+      fillDebug += '，本条中止'
+      return -1
+    }
   }
   if (!(await looksWhole())) {
     fillDebug += ' → 首尾对不上，不重填，本条中止'
@@ -649,7 +682,7 @@ async function inspectEditor(cdp, text, site) {
   const isGemini = String((site && site.match) || '').includes('gemini')
   const readScript = isGemini
     ? `(() => {
-        const ed = document.querySelector('rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"]');
+        const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
         return ed ? (ed.innerText || ed.textContent || '') : '';
       })()`
     : `(() => {
@@ -914,8 +947,11 @@ async function waitForReply(cdp, before, part, job) {
     /* 「回复开始」= 正文节点多了一条，或者最后一条正文内容变了。
        判「开始」只看条数：Gemini 的消息节点先出现、正文隔一两秒才渲染，
        把「正文非空」也算进开始条件，就会一直卡在「等回复开始」。 */
-    const hasNewMain = snap.mains > before.mains
+    const backendName = String((job.options && job.options.backend) || '')
     const changed = snap.text !== '' && snap.text !== before.text
+    /* Gemini 新 UI 的 section 数会随页面渲染/懒加载增减（实测发前 2、发后 5 全是旧内容），
+       所以它必须「正文确实变了」才算回复开始；DeepSeek 仍按条数判。 */
+    const hasNewMain = backendName === 'gemini' ? snap.mains > before.mains && changed : snap.mains > before.mains
     if (!hasNewMain && !changed) {
       job.stage = `第 ${part.index + 1} 段 · 等回复开始（${part.elapsed}s）`
       continue
@@ -972,7 +1008,11 @@ async function waitForReply(cdp, before, part, job) {
       /* DeepSeek 的新回复不增加正文节点数（虚拟滚动/复用节点），只靠「条数变多」永远判不完成。
        对它放宽成：条数变多，或者末尾正文确实变了（changed 在上面已经算过）。 */
     const backendNow = String((job.options && job.options.backend) || '')
-    const grewForBackend = grew || (backendNow === 'deepseek' && changed === true)
+    /* Gemini 新 UI：条数变多也可能是页面把旧消息渲染出来了，唯一可信的是「末尾正文变了且更长」 */
+    const grewForBackend =
+      backendNow === 'gemini'
+        ? changed === true && String(snap.text || '').length > String(before.text || '').length
+        : grew || (backendNow === 'deepseek' && changed === true)
     if (!grewForBackend) {
         stable = 0
         job.stage = `第 ${part.index + 1} 段 · 等新回复出现（页面仍停在发送前状态，${part.elapsed}s）`
@@ -1152,7 +1192,7 @@ async function runJob(job) {
       while (Date.now() < until) {
         const check = await cdp
           .evaluate(`(() => {
-            const ed = document.querySelector('.ql-editor[contenteditable="true"]');
+            const ed = document.querySelector('` + GEMINI_EDITOR_JSON + `');
             return { has: !!ed, href: location.href, vis: document.visibilityState };
           })()`)
           .catch((error) => {
